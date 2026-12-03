@@ -12,7 +12,7 @@
 - batch、queue、cache、路由和服务依赖；
 - 共享宿主机上的频率、温度和其他进程干扰。
 
-Nsys 适合查看时间线、launch 与系统调用；PyTorch Profiler 适合框架算子、CPU/GPU 关联和 trace；`execution_map.py` 只根据已有观测计算覆盖、重叠和可核验上限，不命名瓶颈。
+Nsys 可查看 launch、系统调用和 GPU 时间线。本地解析器保留同一份 [Nsys SQLite 报告](https://archive.docs.nvidia.com/nsight-systems/2026.2/AnalysisGuide/index.html#sqlite-schema) 的 kernel 起止时间，方便区分串行和重叠；不能把两份报告的时间戳直接对齐。PyTorch Profiler 可关联框架算子和 CPU/GPU 事件；`execution_map.py` 的时间覆盖计算使用 PyTorch 完整事件，不从时长推断瓶颈。
 
 ## 编译与 IR
 
@@ -27,7 +27,9 @@ Triton 或 CUDA 候选可按需要检查：
 
 不同层之间需要可追溯关联：源码变体、编译参数、产物摘要、kernel 名称、dispatch shape 和运行结果必须指向同一个 Experiment。只看到某条指令或某个 IR 形态，不能证明它是主要瓶颈或带来完整 workload 收益。
 
-主张还必须与编译阶段匹配。源码、AOT 包、符号表或 binary strings 中出现算子名，只能证明该字符串存在，不能证明 post-grad/lowering 之后仍是独立算子，也不能证明 runtime 是否 fusion。fusion、算子消除或调度主张需要绑定同一 Experiment 的 lowered/generated code、编译器 debug pattern-match 结果（含规则、计数和 shape/variant 绑定），或实际 runtime kernel 证据；缺少这些绑定时写 unproven，不从较早阶段外推。
+要确认生产路径是否融合，先找同一编译变体的 lowered/generated code 或编译器的规则命中记录，再核对实际 dispatch。源码、符号表里的名字和整个 binary 的 opcode 计数，都不能证明目标 kernel 执行过某项优化。
+
+对 TorchInductor，优先读已有的 `tlparse` 报告：[Provenance Tracking](https://github.com/pytorch/pytorch/blob/v2.15.0/docs/source/user_guide/torch_compiler/torch.compiler_inductor_provenance.md) 可沿输入图、post-grad 图追到生成代码。已有 trace 含映射时，可用 `tlparse <log> --inductor-provenance` 查看。没有映射不等于没有融合；仅当这个疑点会改变决定，且部署版本支持时，才在匹配的编译运行中启用 `TORCH_TRACE` 和 `INDUCTOR_PROVENANCE=1`。编译映射不能代替运行记录，trace 可能含模型源码，留在本地分析。
 
 ## 知识覆盖
 

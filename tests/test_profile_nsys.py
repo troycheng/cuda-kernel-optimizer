@@ -33,19 +33,21 @@ def _canonical_id(material: dict) -> str:
     ).hexdigest()
 
 
-def _nsys_sqlite(path: Path, rows=((10, 35, 1),), *, schema_version="3.25.0", kernel_extra=True) -> None:
+def _nsys_sqlite(path: Path, rows=((10, 35, 1),), *, schema_version="3.25.0", kernel_extra=True, cuda_id_columns=()) -> None:
     connection = sqlite3.connect(path)
     connection.execute("CREATE TABLE META_DATA_EXPORT (name TEXT, value TEXT)")
     connection.execute("INSERT INTO META_DATA_EXPORT VALUES ('EXPORT_SCHEMA_VERSION', ?)", (schema_version,))
     connection.execute("CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT)")
     connection.execute("INSERT INTO StringIds VALUES (1, 'kernel_a')")
-    extra = ", extra TEXT" if kernel_extra else ""
+    extra = "".join(f", {column} INTEGER" for column in cuda_id_columns)
+    if kernel_extra:
+        extra += ", extra TEXT"
     connection.execute(
         "CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL "
         f"(start INTEGER, end INTEGER, demangledName INTEGER{extra})"
     )
-    for start, end, name_id in rows:
-        values = (start, end, name_id, "x") if kernel_extra else (start, end, name_id)
+    for row in rows:
+        values = (*row, "x") if kernel_extra else row
         placeholders = ", ".join("?" for _ in values)
         connection.execute(f"INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES ({placeholders})", values)
     connection.execute("CREATE TABLE EXTRA_TABLE (value TEXT)")
@@ -245,6 +247,7 @@ class NsysAnalyzeTests(unittest.TestCase):
                 [item["semantic_id"] for item in result["observations"]],
                 ["kernel.duration"],
             )
+            self.assertEqual(result["observations"][0]["interval"], {"start_ns": 10, "end_ns": 35})
             provenance = result["provenance"]
             self.assertEqual(provenance["tool"]["version"], "2026.2.1")
             self.assertIn("driver_output", provenance)
@@ -310,11 +313,61 @@ class NsysAnalyzeTests(unittest.TestCase):
             database = Path(directory) / "report.sqlite"
             _nsys_sqlite(database)
             facts = module.parse_nsys_sqlite(database, "2026.2.1")
-            self.assertEqual(facts["observations"][0]["value"], 25.0)
+            self.assertEqual(facts["observations"][0]["value"], 25)
             self.assertEqual(facts["observations"][0]["unit"], "ns")
             self.assertEqual(facts["observations"][0]["scope"], ["kernel", "kernel_a"])
+            self.assertEqual(facts["observations"][0]["interval"], {"start_ns": 10, "end_ns": 35})
+            self.assertEqual(facts["observations"][0]["source"]["time_domain"], "nsys_report")
+            self.assertNotIn("cuda_ids", facts["observations"][0])
             self.assertIn("EXTRA_TABLE", facts["unmodeled"]["tables"])
             self.assertIn("extra", facts["unmodeled"]["kernel_columns"])
+
+    def test_equal_duration_serial_and_overlapping_reports_retain_distinct_exact_intervals(self) -> None:
+        module = _load()
+        origin = 2**53 + 1
+        columns = ("deviceId", "contextId", "greenContextId", "streamId", "correlationId", "globalPid")
+        first_ids = (0, 3, None, 4, 11, 2**53 + 19)
+        second_ids = (0, 3, 8, 5, 12, 2**53 + 19)
+        with tempfile.TemporaryDirectory() as directory:
+            for label, second_offset, expected_overlap in (("serial", 10, 0), ("overlap", 5, 5)):
+                with self.subTest(label=label):
+                    database = Path(directory) / f"{label}.sqlite"
+                    _nsys_sqlite(database, rows=(
+                        (origin, origin + 10, 1, *first_ids),
+                        (origin + second_offset, origin + second_offset + 10, 1, *second_ids),
+                    ), cuda_id_columns=columns)
+                    facts = module.parse_nsys_sqlite(database, "2026.2.1")
+                    observations = sorted(facts["observations"], key=lambda observation: observation["interval"]["start_ns"])
+                    self.assertEqual([observation["value"] for observation in observations], [10, 10])
+                    first, second = [observation["interval"] for observation in observations]
+                    self.assertEqual(first, {"start_ns": origin, "end_ns": origin + 10})
+                    self.assertEqual(second, {"start_ns": origin + second_offset, "end_ns": origin + second_offset + 10})
+                    self.assertEqual(max(0, first["end_ns"] - second["start_ns"]), expected_overlap)
+                    self.assertEqual(observations[0]["cuda_ids"], {key: value for key, value in zip(columns, first_ids) if value is not None})
+                    self.assertEqual(observations[1]["cuda_ids"], dict(zip(columns, second_ids)))
+                    self.assertEqual(facts["unmodeled"]["kernel_columns"], ["extra"])
+
+    def test_invalid_intervals_fail_closed(self) -> None:
+        module = _load()
+        with tempfile.TemporaryDirectory() as directory:
+            for index, row in enumerate(((1.5, 2, 1), (1, float(2**63), 1), (2, 1, 1), (None, 2, 1))):
+                with self.subTest(row=row):
+                    database = Path(directory) / f"invalid-{index}.sqlite"
+                    _nsys_sqlite(database, rows=(row,))
+                    with self.assertRaisesRegex(module.NsysError, "interval"):
+                        module.parse_nsys_sqlite(database, "2026.2.1")
+
+    def test_malformed_optional_id_does_not_discard_the_kernel_interval(self) -> None:
+        module = _load()
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "report.sqlite"
+            _nsys_sqlite(database, rows=((0, 2**53 + 1, 1, 0, "unknown"),), cuda_id_columns=("deviceId", "streamId"))
+            facts = module.parse_nsys_sqlite(database, "2026.2.1")
+            observation = facts["observations"][0]
+            self.assertEqual(observation["interval"], {"start_ns": 0, "end_ns": 2**53 + 1})
+            self.assertEqual(observation["value"], 2**53 + 1)
+            self.assertEqual(observation["cuda_ids"], {"deviceId": 0})
+            self.assertEqual(facts["unmodeled"]["invalid_cuda_id_columns"], ["streamId"])
 
     def test_unsupported_version_and_private_nsys_rep_fail_closed(self) -> None:
         module = _load()
@@ -369,7 +422,7 @@ class NsysAnalyzeTests(unittest.TestCase):
             root = Path(directory) / "artifacts"
             root.mkdir()
             database = Path(directory) / "report.sqlite"
-            _nsys_sqlite(database, rows=((1, 9, 1),), kernel_extra=False)
+            _nsys_sqlite(database, rows=((1, 9, 1, 0),), kernel_extra=False, cuda_id_columns=("deviceId",))
             object_ref = module.STORE.freeze_path(
                 root,
                 database,
@@ -410,6 +463,9 @@ class NsysAnalyzeTests(unittest.TestCase):
                 warnings.simplefilter("ignore", ResourceWarning)
                 result = module.analyze(request, wait_for_result=True)
             self.assertEqual(result["execution_status"], "succeeded")
+            self.assertEqual(result["observations"][0]["interval"], {"start_ns": 1, "end_ns": 9})
+            self.assertEqual(result["observations"][0]["cuda_ids"], {"deviceId": 0})
+            self.assertEqual(result["provenance"]["report_object_ref"], object_ref)
             self.assertNotIn("workload_adapter.py", [item["name"] for item in result["provenance"]["tool_identity"]["implementations"]])
             self.assertEqual(
                 set(result["provenance"]["tool_identity"]),

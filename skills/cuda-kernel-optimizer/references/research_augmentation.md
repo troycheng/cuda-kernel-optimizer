@@ -15,7 +15,7 @@
 
 ## 社区能力核验
 
-先检查当前部署版本的源码、已安装组件和依赖；外部来源可访问时，再定向检查官方上游源码、release、已合并及在途 PR/Issue。Triton Index、Meta TritonBench 等维护型目录可以帮助发现候选实现，但目录条目、搜索摘要和社区排名不能直接证明当前版本可用；最终事实要回到拥有该能力的源码、release 或变更记录。
+先查部署版本的源码和已安装组件，再查官方上游源码、release 和 PR。按实际参数找实现：目标架构、操作、数据类型、布局和形状，而不只搜算子名。[CUTLASS 4.9 的 Operator API](https://github.com/NVIDIA/cutlass/releases/tag/v4.9.0) 明确区分了不稳定的算子名称和按参数、元数据筛选的入口。查无同名算子不等于社区没有实现；查到适配项也不等于生产框架选中了它。Triton Index、Meta TritonBench 等目录只用来定位上游。
 
 核验必须区分三个层次：
 

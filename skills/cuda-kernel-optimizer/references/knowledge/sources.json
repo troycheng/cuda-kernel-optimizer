@@ -1,7 +1,19 @@
 {
-  "as_of": "2026-11-04",
+  "as_of": "2026-12-03",
   "schema_version": "cuda-kernel-optimizer/knowledge-sources-v2",
   "sources": [
+    {
+      "id": "triton-e8m0-software-decode",
+      "last_reviewed": "2026-12-03",
+      "locator": "PR #11624: affected software decoders, H100 decomposition, FP16 rounding and unchanged native block-scaled MMA",
+      "source_kind": "primary",
+      "status": "reviewed",
+      "summary": "Triton PR #11624 fixes integer E8M0 scale decoding on software paths, including H100 decomposition: 0x00 denotes 2^-127 and 0xFF denotes NaN. Native NVIDIA block-scaled MMA and ordinary floating-point zero scales were unchanged.",
+      "summary_sha256": "8c58dbef55f78b20b69f9524667af59aa141d7bba27c1f8839ceccc0a439ba4d",
+      "title": "Triton: Fix E8M0 scale decoding",
+      "url": "https://github.com/triton-lang/triton/pull/11624",
+      "version": "merge 66aa2f8a62912e821dd974ace5697fe19ac90968 (included in v3.9.0)"
+    },
     {
       "id": "nvidia-cutlass-hopper-builder",
       "last_reviewed": "2026-11-04",

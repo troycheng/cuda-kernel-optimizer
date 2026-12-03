@@ -1,5 +1,5 @@
 {
-  "as_of": "2026-11-19",
+  "as_of": "2026-12-03",
   "cards": [
     {
       "applies_when": [
@@ -4476,11 +4476,11 @@
     {
       "cheapest_falsifier": {
         "action_id": "inspect-existing-code",
-        "rationale": "Verify the exact target, operand and scale layout, dispatch and generated conversions."
+        "rationale": "Inspect the dispatched native MMA or software decode and the deployed revision. For an affected integer E8M0 decoder, compare the relevant scale bytes against the reference in the actual intermediate dtype."
       },
       "content_kind": "heuristic",
       "counter_signals": [
-        "A supported storage format still takes a decompression or fallback path."
+        "Triton #11624 changed software decoding, including H100 decomposition, not native NVIDIA block-scaled MMA. It is not evidence of a change to every MX format or a floating-point zero scale."
       ],
       "distinguishing_question": "Does the selected backend consume this block-scaled format directly?",
       "id": "method.compute.block_scaled_precision",
@@ -4493,6 +4493,7 @@
         "cuda_runtime_version": [],
         "framework_versions": {},
         "gpu_architecture": [
+          "sm_90",
           "sm_100",
           "sm_103",
           "sm_110",
@@ -4506,17 +4507,19 @@
       ],
       "match_terms": [
         "NVFP4 / MXFP8 / MXFP6 块缩放精度",
-        "block scaling"
+        "block scaling",
+        "E8M0 scale decoding"
       ],
       "mechanism": "NVFP4 / MXFP8 / MXFP6 块缩放精度",
       "mechanism_key": "compute.block_scaled_precision",
       "priority": 11,
       "required_evidence": [
-        "Backend specialization, scale granularity and accuracy reference."
+        "Operand format, scale layout, backend and accuracy reference. Integer E8M0 encodes 0x00 as 2^-127 (rounds to zero in FP16) and 0xFF as NaN."
       ],
       "source_ids": [
         "nvidia-cuda-best-practices",
-        "nvidia-cuda-programming-guide"
+        "nvidia-cuda-programming-guide",
+        "triton-e8m0-software-decode"
       ],
       "status": "advisory"
     },

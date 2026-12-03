@@ -102,6 +102,7 @@ class KnowledgeQueryTests(unittest.TestCase):
             ("all_reduce", "workload.communication.collective"),
             ("GPU利用率低", "cross-layer.unattributed-critical-path"),
             ("GPU 利用率低", "nsys.time-utilization"),
+            ("E8M0", "compute.block_scaled_precision"),
         ):
             with self.subTest(term=term):
                 exact = module.query(request(phenomena=[], mechanism_keys=[mechanism]))

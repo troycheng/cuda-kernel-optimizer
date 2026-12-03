@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report bounded SASS facts for one explicitly selected frozen CUDA binary."""
+"""Report bounded, binary-wide SASS facts for one frozen CUDA binary."""
 
 from __future__ import annotations
 
@@ -16,10 +16,9 @@ from pathlib import Path
 
 
 INPUT_VERSION = "cuda-kernel-optimizer/sass-input-v1"
-RESULT_VERSION = "cuda-kernel-optimizer/sass-result-v1"
-TOOL_VERSION = "cuda-kernel-optimizer/sass-tool-v1"
-PARSER_VERSION = "cuobjdump-sass-v1"
-SIGNATURES = Path(__file__).resolve().parent.parent / "references" / "sass_signatures.json"
+RESULT_VERSION = "cuda-kernel-optimizer/sass-result-v2"
+TOOL_VERSION = "cuda-kernel-optimizer/sass-tool-v2"
+PARSER_VERSION = "cuobjdump-sass-v2"
 _ANALYZE_FIELDS = {
     "format_version", "operation", "artifact_root", "target_ref", "artifact_ref",
     "resources", "operation_timeout_seconds", "command_timeout_seconds",
@@ -41,7 +40,6 @@ _MAX_CAPTURE_BYTES = 512 * 1024 * 1024
 _MAX_SASS_LINE_BYTES = 64 * 1024
 _MAX_ARCHITECTURES = 32
 _MAX_OPCODES = 512
-_SAFE_SIGNATURE_RE = re.compile(r"(?:[A-Za-z0-9_]+|\\\.|\.\*)+\Z")
 _VERSION_RE = re.compile(
     r"cuobjdump: NVIDIA \(R\) fat binary listing tool\n"
     r"Copyright \(c\) 2005-\d{4} NVIDIA Corporation\n"
@@ -200,7 +198,6 @@ def _tool_identity() -> dict:
             {"name": name, "sha256": STORE.sha256_file(Path(__file__).with_name(name))}
             for name in files
         ],
-        "signatures_sha256": STORE.sha256_file(SIGNATURES),
     }
     identity["digest"] = hashlib.sha256(
         json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
@@ -297,49 +294,10 @@ def _sass_facts(path: Path) -> dict:
     if not saw_header or not architectures or functions == 0 or instructions == 0:
         raise SassError("unrecognized_sass_dialect", "cuobjdump SASS structure is incomplete")
     return {
-        "kind": "sass_facts", "content_sha256": digest.hexdigest(), "size_bytes": size,
+        "kind": "sass_facts", "scope": "binary_aggregate",
+        "content_sha256": digest.hexdigest(), "size_bytes": size,
         "architectures": sorted(architectures), "function_count": functions,
         "instruction_count": instructions, "opcode_counts": dict(sorted(opcodes.items())),
-    }
-
-
-def _signature_facts(path: Path, mechanism_key: str) -> dict:
-    try:
-        signatures = _strict_json(SIGNATURES)
-    except (SassError, OSError, ValueError) as error:
-        raise SassError("signature_catalog_invalid", "SASS signature catalog is invalid") from error
-    if set(signatures) != {"$note", "$version", "methods"} or signatures["$version"] != "4.0" or type(signatures["methods"]) is not dict:
-        raise SassError("signature_catalog_invalid", "SASS signature catalog dialect is unsupported")
-    method = signatures["methods"].get(mechanism_key)
-    base = {"kind": "sass_signature_facts", "mechanism_key": mechanism_key}
-    if method is None:
-        return {**base, "applicability": "not_applicable", "reason": "signature_unavailable", "patterns_found": [], "patterns_missing": []}
-    if type(method) is not dict or set(method) != {"sass_patterns", "require_any", "note"}:
-        raise SassError("signature_catalog_invalid", "selected SASS signature is malformed")
-    patterns = method["sass_patterns"]
-    if (
-        type(patterns) is not list or len(patterns) > 128
-        or any(not isinstance(item, str) or not item or len(item) > 256 or _SAFE_SIGNATURE_RE.fullmatch(item) is None for item in patterns)
-        or type(method["require_any"]) is not bool
-        or not isinstance(method["note"], str) or not method["note"] or len(method["note"]) > 2048
-    ):
-        raise SassError("signature_catalog_invalid", "selected SASS signature is malformed")
-    if not patterns:
-        return {**base, "applicability": "not_applicable", "reason": "no_sass_patterns", "patterns_found": [], "patterns_missing": []}
-    try:
-        compiled = [(pattern, re.compile(pattern, re.IGNORECASE)) for pattern in patterns]
-    except re.error as error:
-        raise SassError("signature_catalog_invalid", "selected SASS regex is invalid") from error
-    found = set()
-    with path.open("r", encoding="utf-8") as stream:
-        for line in stream:
-            for pattern, expression in compiled:
-                if pattern not in found and expression.search(line):
-                    found.add(pattern)
-    return {
-        **base, "applicability": "applicable", "require_any": method["require_any"],
-        "patterns_found": [item for item in patterns if item in found],
-        "patterns_missing": [item for item in patterns if item not in found],
     }
 
 
@@ -420,15 +378,13 @@ def _worker_main() -> int:
         result["provenance"]["capture"] = {**capture, "object_ref": capture_ref}
         frozen = workspace / "frozen-sass"
         STORE.materialize_object_member(root, capture_ref, files[0]["path"], frozen)
-        observations = [_sass_facts(frozen)]
-        if resolved.get("role") == "candidate":
-            observations.append(_signature_facts(frozen, resolved["mechanism_key"]))
+        observation = _sass_facts(frozen)
         if request["tool_identity"] != _tool_identity():
             raise SassError("tool_identity_changed", "implementation changed during analysis")
         result.update({
             "execution_status": "succeeded", "evidence_validity": "valid",
             "stop_reason": "completed", "cleanup_status": RUNTIME.current_cleanup_status(),
-            "observations": observations,
+            "observations": [observation],
         })
         result["provenance"].update({
             "object_ref": resolved["object_ref"], "selected_member": selected["member"],

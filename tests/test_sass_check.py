@@ -182,6 +182,7 @@ class SassCheckTests(unittest.TestCase):
             self.assertEqual(result["evidence_validity"], "valid")
             self.assertEqual(result["observations"], [{
                 "kind": "sass_facts",
+                "scope": "binary_aggregate",
                 "content_sha256": hashlib.sha256(SASS.encode()).hexdigest(),
                 "size_bytes": len(SASS.encode()),
                 "architectures": ["sm_120"],
@@ -258,12 +259,34 @@ class SassCheckTests(unittest.TestCase):
             self.assertIn("cuobjdump", result["provenance"])
             self.assertNotIn("capture", result["provenance"])
 
-    def test_candidate_signature_reports_patterns_as_facts_without_verdict(self) -> None:
-        module = _load("sass_check.py", "sass_check_signature_test")
+    def test_counts_only_parsed_base_opcodes_across_functions_and_architectures(self) -> None:
+        module = _load("sass_check.py", "sass_check_opcode_test")
+        capture = (
+            "Fatbin elf code:\n"
+            "arch = sm_90\n"
+            "Function : ordinary_STG_WRITER\n"
+            "/*0000*/ EXIT;\n"
+            "Function : writer\n"
+            "/*0000*/ @P0 STG.E.64 [R2], R4;\n"
+            "Fatbin elf code:\n"
+            "arch = sm_120\n"
+            "Function : writer\n"
+            "/*0000*/ STG.E [R2], R4;\n"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "sass.txt"
+            path.write_text(capture, encoding="utf-8")
+            observed = module._sass_facts(path)
+        self.assertEqual(observed["scope"], "binary_aggregate")
+        self.assertEqual(observed["architectures"], ["sm_120", "sm_90"])
+        self.assertEqual(observed["function_count"], 3)
+        self.assertEqual(observed["instruction_count"], 3)
+        self.assertEqual(observed["opcode_counts"], {"EXIT": 1, "STG": 2})
+
+    def test_parser_limits_and_child_failure_remain_fail_closed(self) -> None:
+        module = _load("sass_check.py", "sass_check_limits_test")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            path = root / "sass.txt"
-            path.write_text(SASS, encoding="utf-8")
             for separator in (".........", "..........."):
                 unsupported = root / f"separator-{len(separator)}.txt"
                 unsupported.write_text(
@@ -272,42 +295,11 @@ class SassCheckTests(unittest.TestCase):
                 with self.subTest(separator=separator), self.assertRaises(module.SassError) as separator_error:
                     module._sass_facts(unsupported)
                 self.assertEqual(separator_error.exception.code, "unrecognized_sass_dialect")
-            observed = module._signature_facts(path, "compute.fma_and_fast_math")
-            self.assertEqual(observed["mechanism_key"], "compute.fma_and_fast_math")
-            self.assertIn("FFMA", observed["patterns_found"])
-            self.assertNotIn("verified", observed)
-            self.assertNotIn("status", observed)
-            unavailable = module._signature_facts(path, "test.fixture.latency")
-            self.assertEqual(unavailable["applicability"], "not_applicable")
-            self.assertEqual(unavailable["reason"], "signature_unavailable")
             oversized = root / "oversized.txt"
             oversized.write_bytes(b"x" * (module._MAX_SASS_LINE_BYTES + 1))
             with self.assertRaises(module.SassError) as line_error:
                 module._sass_facts(oversized)
             self.assertEqual(line_error.exception.code, "sass_line_too_long")
-            malformed = root / "signatures.json"
-            malformed.write_text("{}\n", encoding="utf-8")
-            original = module.SIGNATURES
-            try:
-                module.SIGNATURES = malformed
-                with self.assertRaises(module.SassError) as catalog_error:
-                    module._signature_facts(path, "compute.fma_and_fast_math")
-            finally:
-                module.SIGNATURES = original
-            self.assertEqual(catalog_error.exception.code, "signature_catalog_invalid")
-            malformed.write_text(json.dumps({
-                "$note": "fixture", "$version": "4.0",
-                "methods": {"unsafe": {
-                    "sass_patterns": ["(A+)+"], "require_any": True, "note": "unsafe",
-                }},
-            }), encoding="utf-8")
-            module.SIGNATURES = malformed
-            try:
-                with self.assertRaises(module.SassError) as unsafe_error:
-                    module._signature_facts(path, "unsafe")
-            finally:
-                module.SIGNATURES = original
-            self.assertEqual(unsafe_error.exception.code, "signature_catalog_invalid")
             excessive = root / "architectures.txt"
             excessive.write_text(
                 "Fatbin elf code:\n" + "".join(
@@ -335,7 +327,13 @@ class SassCheckTests(unittest.TestCase):
             root = Path(temporary)
             project = V14Project(root)
             calls = root / "candidate-cuobjdump-calls.jsonl"
-            _fake_cuobjdump(root, calls, name="cuobjdump")
+            capture = (
+                "Fatbin elf code:\n"
+                "arch = sm_120\n"
+                "Function : ordinary_STG_WRITER\n"
+                "/*0000*/ EXIT;\n"
+            )
+            _fake_cuobjdump(root, calls, sass=capture, name="cuobjdump")
             driver = project.driver.read_text("utf-8")
             driver = driver.replace("import json\n", "import json\nimport hashlib\n")
             driver = driver.replace(
@@ -362,7 +360,7 @@ class SassCheckTests(unittest.TestCase):
             self.assertEqual(checked.returncode, 0, checked.stderr)
             baseline = project.baseline()
             experiment_input = project.experiment_input(baseline["result_ref"])
-            experiment_input["mechanism_key"] = "compute.fma_and_fast_math"
+            experiment_input["mechanism_key"] = "memory.epilogue_fusion"
             experiment = decode_stdout(project.run_tool(
                 "workload_evaluate.py", "experiment", experiment_input
             ))
@@ -393,9 +391,17 @@ class SassCheckTests(unittest.TestCase):
             result = decode_stdout(completed)
             self.assertEqual(result["execution_status"], "succeeded")
             self.assertEqual(result["source_binding"]["role"], "candidate")
-            self.assertEqual(result["source_binding"]["mechanism_key"], "compute.fma_and_fast_math")
-            self.assertEqual(result["observations"][1]["applicability"], "applicable")
-            self.assertIn("FFMA", result["observations"][1]["patterns_found"])
+            self.assertEqual(result["source_binding"]["mechanism_key"], "memory.epilogue_fusion")
+            self.assertEqual(result["observations"], [{
+                "kind": "sass_facts",
+                "scope": "binary_aggregate",
+                "content_sha256": hashlib.sha256(capture.encode()).hexdigest(),
+                "size_bytes": len(capture.encode()),
+                "architectures": ["sm_120"],
+                "function_count": 1,
+                "instruction_count": 1,
+                "opcode_counts": {"EXIT": 1},
+            }])
             self.assertEqual(project.driver_events(), events_before)
 
 
