@@ -277,6 +277,8 @@ baseline 调用数为 `C`。隔离进程比较为 `2 × P × C` 次；同进程�
 `report_ref` 取自 diagnostic Target 的 `target.json` 中对应 `diagnostic_materials` 项的 `id` 和
 `sha256`；readiness 响应本身只返回 `target_ref`。NCU 的 `kernel_name_hints` 是字符串数组。
 
+Nsys 的每条 `kernel.duration` 保留 `interval.start_ns` 和 `interval.end_ns`；`cuda_ids` 仅含该行可用的 CUDA 标识。比较重叠时使用同一份报告的时间轴，区分设备、上下文和 stream；缺失的标识不是 0。时间区间可说明两个 kernel 同时活跃，不能单独证明依赖关系或可节省的端到端时间。
+
 `collect` 必填：`format_version`、`operation: "collect"`、`artifact_root`、`target_ref`、
 `baseline_ref`、`role`、`case_id`、Target 对应的 `resources`、四项 runtime limit 和
 `launch_deadline`。NCU 还需要 `kernel_name_hints`。候选采集额外提供 `experiment_ref` 和
@@ -306,6 +308,8 @@ compiler stage 可为 `source`、`ttir`、`ttgir`、`llvm_ir`、`ptx`、`sass` �
 `sass_check.py` 只接受 binary，并且它的 `artifact_ref` 不包含 `stage`：Target material 使用
 `{"source":"target_material","material_ref":{...}}`，Invocation driver artifact 使用
 `{"source":"invocation_driver_artifact","invocation_ref":{...},"receipt_index":0,"relative_path":"artifacts/kernel.cubin"}`。
+
+SASS 请求格式不变。结果 `cuda-kernel-optimizer/sass-result-v2` 的 `opcode_counts` 统计整个反汇编产物中解析到的指令（`scope: binary_aggregate`），不按函数或架构拆分，也不再输出机制签名。候选的 `mechanism_key` 只标明产物来源；某条指令出现不等于候选机制已实现或执行。
 
 ## knowledge 与 Champion
 

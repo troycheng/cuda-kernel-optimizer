@@ -52,7 +52,6 @@ REFERENCE_FILES = (
     "performance_iteration.md",
     "research_augmentation.md",
     "request_protocol.md",
-    "sass_signatures.json",
     "serving_evidence_protocol.md",
     "systems_and_ir_coverage.md",
     "version_stack_audit.md",

@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 INPUT_VERSION = "cuda-kernel-optimizer/nsys-input-v1"
 RESULT_VERSION = "cuda-kernel-optimizer/profiler-result-v1"
-PARSER_VERSION = "nsys-sqlite-3.25-v1"
+PARSER_VERSION = "nsys-sqlite-3.25-v2"
 TOOL_IDENTITY_VERSION = "cuda-kernel-optimizer/nsys-tool-v1"
 _VERSION = re.compile(r"2026\.2(?:\.\d+)*\Z")
 _ANALYZE_INPUT = {
@@ -38,6 +38,7 @@ _COLLECT_OPTIONAL = {"experiment_ref", "correctness_ref", "absolute_deadline", "
 _MATERIAL = {"id", "sha256", "kind", "tool", "tool_version", "dialect", "object_ref"}
 _KERNEL_TABLE = "CUPTI_ACTIVITY_KIND_KERNEL"
 _KERNEL_COLUMNS = {"start", "end", "demangledName"}
+_KERNEL_CUDA_ID_COLUMNS = ("deviceId", "contextId", "greenContextId", "streamId", "correlationId", "globalPid")
 _DIALECT = "nsys-sqlite-3.25-v1"
 _MAX_SQLITE_BYTES = 8 * 1024 * 1024 * 1024
 _MAX_TABLES, _MAX_ROWS = 128, 10_000
@@ -226,7 +227,7 @@ def _resolve_collect(request: dict) -> dict:
 
 
 def parse_nsys_sqlite(path, tool_version: str) -> dict:
-    """Extract kernel durations from exactly one Nsys SQLite 3.25 export dialect."""
+    """Read kernel intervals and raw CUDA IDs on one Nsys SQLite 3.25 report's timeline."""
     raw_path = Path(path).expanduser()
     if raw_path.suffix == ".nsys-rep":
         raise NsysError("private_report", "private .nsys-rep is not an SQLite export")
@@ -259,7 +260,17 @@ def parse_nsys_sqlite(path, tool_version: str) -> dict:
         string_columns = {row[1] for row in connection.execute("PRAGMA table_info(StringIds)")}
         if {"id", "value"} - string_columns:
             raise NsysError("missing_required_columns", "Nsys SQLite is missing StringIds columns")
-        rows = list(connection.execute(f"SELECT k.start, k.end, s.value FROM {_KERNEL_TABLE} k LEFT JOIN StringIds s ON k.demangledName=s.id LIMIT {_MAX_ROWS + 1}"))
+        cuda_id_columns = [column for column in _KERNEL_CUDA_ID_COLUMNS if column in columns]
+        # SQLite allows non-integer values in INTEGER columns. Flag them without reading the payload.
+        cuda_id_expressions = [
+            f"CASE typeof(k.{column}) WHEN 'integer' THEN k.{column} WHEN 'null' THEN NULL ELSE '' END"
+            for column in cuda_id_columns
+        ]
+        select_columns = ", ".join(["k.start", "k.end", "s.value", *cuda_id_expressions])
+        rows = list(connection.execute(
+            f"SELECT {select_columns} FROM {_KERNEL_TABLE} k "
+            f"LEFT JOIN StringIds s ON k.demangledName=s.id LIMIT {_MAX_ROWS + 1}"
+        ))
     except NsysError:
         raise
     except (OSError, ValueError, sqlite3.Error) as error:
@@ -270,21 +281,44 @@ def parse_nsys_sqlite(path, tool_version: str) -> dict:
     if len(rows) > _MAX_ROWS:
         raise NsysError("row_limit_exceeded", "Nsys SQLite exceeds kernel row limit")
     observations = []
-    for start, end, name in rows:
-        if isinstance(start, bool) or isinstance(end, bool) or not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or not math.isfinite(float(start)) or not math.isfinite(float(end)) or end < start or not isinstance(name, str) or not name:
-            raise NsysError("invalid_kernel_row", "Nsys kernel row has invalid time or name")
-        observations.append({"semantic_id": "kernel.duration", "value": float(end - start), "unit": "ns", "scope": ["kernel", name], "aggregation": "single_kernel_row", "source": {"table": _KERNEL_TABLE, "start_column": "start", "end_column": "end", "name_column": "demangledName"}, "tool": {"name": "nsys", "version": tool_version}})
+    invalid_cuda_id_columns = set()
+    for start, end, name, *cuda_id_values in rows:
+        if type(start) is not int or type(end) is not int or end < start or not isinstance(name, str) or not name:
+            raise NsysError("invalid_kernel_row", "Nsys kernel row has invalid nanosecond interval or name")
+        cuda_ids = {}
+        for column, value in zip(cuda_id_columns, cuda_id_values):
+            if type(value) is int:
+                cuda_ids[column] = value
+            elif value is not None:
+                invalid_cuda_id_columns.add(column)
+        observation = {
+            "semantic_id": "kernel.duration",
+            "value": end - start,
+            "unit": "ns",
+            "interval": {"start_ns": start, "end_ns": end},
+            "scope": ["kernel", name],
+            "aggregation": "single_kernel_row",
+            "source": {
+                "table": _KERNEL_TABLE,
+                "start_column": "start",
+                "end_column": "end",
+                "name_column": "demangledName",
+                "time_domain": "nsys_report",
+            },
+            "tool": {"name": "nsys", "version": tool_version},
+        }
+        if cuda_ids:
+            observation["cuda_ids"] = cuda_ids
+        observations.append(observation)
     if not observations:
         raise NsysError("missing_kernel_rows", "Nsys SQLite has no kernel rows")
-    return {
-        "observations": observations,
-        "unmodeled": {
-            "tables": sorted(
-                tables - {_KERNEL_TABLE, "META_DATA_EXPORT", "StringIds"}
-            )[:_MAX_UNMODELED],
-            "kernel_columns": sorted(columns - _KERNEL_COLUMNS)[:_MAX_UNMODELED],
-        },
+    unmodeled = {
+        "tables": sorted(tables - {_KERNEL_TABLE, "META_DATA_EXPORT", "StringIds"})[:_MAX_UNMODELED],
+        "kernel_columns": sorted(columns - _KERNEL_COLUMNS - set(cuda_id_columns))[:_MAX_UNMODELED],
     }
+    if invalid_cuda_id_columns:
+        unmodeled["invalid_cuda_id_columns"] = sorted(invalid_cuda_id_columns)
+    return {"observations": observations, "unmodeled": unmodeled}
 
 
 def _tool_identity(operation: str) -> dict:
