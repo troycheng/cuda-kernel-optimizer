@@ -26,7 +26,7 @@ ChatGPT 负责优化判断：识别瓶颈、提出候选、评估投入产出并
 | Nsight Compute | `scripts/profile_ncu.py`；`references/ncu_metrics_guide.md` |
 | Nsight Systems | `scripts/profile_nsys.py` |
 | PyTorch Profiler | `scripts/profile_pytorch.py` |
-| 编译产物和 SASS | `scripts/compiler_evidence.py`；`scripts/sass_check.py` |
+| 编译产物、Inductor 映射与 SASS | `references/systems_and_ir_coverage.md`；`scripts/compiler_evidence.py`；`scripts/sass_check.py` |
 | 离线知识 | `scripts/knowledge_query.py` |
 | 选择或恢复最佳版本 | `scripts/champion.py` |
 | 服务采样和环境干扰 | `references/serving_evidence_protocol.md`；`references/nonstationary_serving_evidence.md` |
